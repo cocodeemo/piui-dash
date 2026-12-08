@@ -1,0 +1,12 @@
+[Unit]
+Description=Pi TFT status dashboard
+After=multi-user.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/piui/pi_status2.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
