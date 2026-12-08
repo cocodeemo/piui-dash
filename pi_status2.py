@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pi 3B dashboard + pixel whale pet on ILI9486 480x320 SPI framebuffer."""
+"""Pi 3B dashboard + pixel cat pet on ILI9486 480x320 SPI framebuffer."""
 
 import json
 import math
@@ -495,15 +495,27 @@ class UI:
         self._rp_key = None         # 右侧数据区依赖的数值元组
         self._rp_layer = None       # 右侧数据区像素，数值不变时直接贴回
         self._hist_key = None
+        self._dirty = None          # 本次绘制真正改变了像素的行范围 [y0, y1)
+
+    def _mark(self, y0, y1):
+        """记录脏行：只把真正变化的行推给 framebuffer，避免整屏 300KB 淹没时钟更新"""
+        if self._dirty is None:
+            self._dirty = [y0, y1]
+        else:
+            d = self._dirty
+            d[0] = min(d[0], y0)
+            d[1] = max(d[1], y1)
 
     def draw_header(self):
         """顶部栏单独成方法：秒数变化时只重绘这 46 行，不必整屏重画"""
         cv, f = self.cv, self.font
         cv.fill(0, 0, W, 44, BG)
         cv.fill(0, 0, W, 2, CYAN_D)
-        now = time.localtime()
+        # 必须显式传入时间元组：无参 strftime/localtime 走内核粗粒度时钟，
+        # 整秒后几毫秒内仍返回上一秒，会让秒数偶尔整秒跳过
+        now = time.localtime(time.time())
         # 时钟在前
-        clock_s = time.strftime("%H:%M:%S")
+        clock_s = time.strftime("%H:%M:%S", now)
         cv.text_cached(f, "clock", 10, 2, clock_s, 28, CYAN)
         x = 10 + f.width(clock_s, 28) + 14
         # 星期
@@ -527,9 +539,11 @@ class UI:
                 for dx in range(w):
                     cv.px(lx + dx, 14 + dy, RED)
         cv.hline(8, W - 8, 44, GRID)
+        self._mark(0, 46)
 
     def draw(self, st=None):
         cv, f = self.cv, self.font
+        self._dirty = None
         self.draw_header()
 
         # ---------- 右：数据区 ----------
@@ -547,6 +561,7 @@ class UI:
             self._paste_rect(rx, 46, W, 280, self._rp_layer)
         else:
             self._rp_key = rkey
+            self._mark(rx, 280)
             cv.fill(rx, 46, W, 280, BG)
             cv.text_cached(f, "pcpu", rx, 50, "PC CPU", 16, DIM)
             cv.text_cached(f, "cpuv", rx, 64,
@@ -581,7 +596,9 @@ class UI:
         self.update_pet(st)
         self.work_count = work_count(st)
         # 左区不再被清空，宠物没变化时无需重贴（屏保会覆盖它，届时作废缓存）
-        self.draw_pet()
+        r = self.draw_pet()
+        if r:
+            self._mark(r[0], r[1])
 
         # ---------- 底部曲线横贯 ----------
         # 只在数据更新时推进历史：整屏 5Hz 重绘，否则曲线会 5 倍速滚动
@@ -591,10 +608,15 @@ class UI:
             self.hist.append((cp or 0.0) / 100.0)
             self.hist = self.hist[-30:]
         cv.fill(196, 208, W, 210, GRID)
+        prev_chart = _CHART_CACHE["key"]
         chart(cv, 196, 210, W, 274, self.hist, CYAN, rgb(8, 40, 52))
+        if _CHART_CACHE["key"] != prev_chart:
+            self._mark(208, 276)
 
         # ---------- 底部任务单行 ----------
-        self.draw_tasks(st)
+        if self.draw_tasks(st):
+            self._mark(276, 320)
+        return self._dirty
 
     def update_pet(self, st):
         now = time.time()
@@ -634,7 +656,7 @@ class UI:
             # 上方区域每帧被清空，这里贴回缓存的任务栏图层（含分隔线/红框）
             if self._task_layer is not None:
                 self._paste_band(276, 320, self._task_layer)
-            return
+            return False
         self._task_sig = sig
 
         cv, f = self.cv, self.font
@@ -677,6 +699,7 @@ class UI:
                 f.draw(cv, sx + f.width(txt, 28) + 8,
                        y + 8, extra, ex_size, DIM)
         self._task_layer = self._crop_band(276, 320)
+        return True
 
     def _crop_band(self, y0, y1):
         buf = self.cv.buf
@@ -774,14 +797,15 @@ class UI:
         cv, f = self.cv, self.font
         cv.fill(0, 0, W, H, BG)
         # 极暗时钟：接近息屏，仅留时间
-        hm = time.strftime("%H:%M")
+        lt = time.localtime(now)
+        hm = time.strftime("%H:%M", lt)
         sc = 3
         col_main = rgb(52, 82, 108)       # 统一亮色
         col_date = col_main
         w = f.width(hm, 44) * sc
         f.draw(cv, (W - w) // 2, 96, hm, 44, col_main, sc)
-        dt = time.strftime("%m-%d") + "  " + \
-             ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")[time.localtime().tm_wday]
+        dt = time.strftime("%m-%d", lt) + "  " + \
+             ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")[lt.tm_wday]
         f.draw(cv, (W - f.width(dt, 20)) // 2, 210, dt, 20, col_date)
 
     def draw_saver_whale(self, now):
@@ -793,7 +817,7 @@ class UI:
         self.pet.x = (W - self.pet.w) // 2
         self.pet.py = H - self.pet.h - 10 + off
         self.pet.blit(cv)
-        hm = time.strftime("%H:%M")
+        hm = time.strftime("%H:%M", time.localtime(now))
         self.font.draw(cv, W - 12 - self.font.width(hm, 20), 292, hm, 20, rgb(62, 78, 104))
 
     def draw_saver_breath(self, now):
@@ -808,7 +832,7 @@ class UI:
         disc(cv, cx, cy, 9, rgb(cvv // 2, cvv, cvv))
         cvv2 = min(160, cvv + 30)
         disc(cv, cx, cy, 4, rgb(cvv2 // 2, cvv2, cvv2))
-        hm = time.strftime("%H:%M")
+        hm = time.strftime("%H:%M", time.localtime(now))
         self.font.draw(cv, W - 12 - self.font.width(hm, 20), 292, hm, 20, rgb(40, 50, 68))
 
     def flush(self):
@@ -913,10 +937,9 @@ def main():
         sec = int(now)
         dkey = ((st or {}).get("ts") if st else None, st is not None)
         if dkey != last_dkey and now - last_full >= 0.2:
-            ui.draw(st)
-            ui.flush_rows(0, 46)
-            ui.flush_rows(46, 276)
-            ui.flush_rows(276, 320)
+            r = ui.draw(st)
+            if r:                       # 只推真正变化的行，不整屏推 300KB
+                ui.flush_rows(r[0], r[1])
             last_full = now
             last_dkey = dkey
             last_sec = sec
