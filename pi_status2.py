@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pi 3B dashboard + pixel cat pet on ILI9486 480x320 SPI framebuffer."""
+"""Pi 3B dashboard + pixel whale pet on ILI9486 480x320 SPI framebuffer."""
 
 import json
 import math
@@ -280,7 +280,8 @@ class Font:
 class Pet:
     """kinds: 0 resting, 1 working, 2 waiting, 3 sleeping, 4 celebrate, 5 error"""
     # 每帧显示时长（秒）。数值越小动画越流畅，代价是 SPI 带宽按比例上升：
-    # 单次推 150 行 × 960B ≈ 144KB，6fps 约 0.86MB/s（链路 2.5MB/s）
+    # 单次推 150 行 × 960B ≈ 144KB；pose1 为 5fps（≈0.72MB/s），
+    # pose4/5 约 7.7fps（≈1.1MB/s），链路 2.5MB/s
     FRAME_SEC = {0: 0.40, 1: 0.20, 2: 0.32, 3: 0.70, 4: 0.13, 5: 0.13}
 
     def __init__(self, path):
@@ -561,7 +562,7 @@ class UI:
             self._paste_rect(rx, 46, W, 280, self._rp_layer)
         else:
             self._rp_key = rkey
-            self._mark(rx, 280)
+            self._mark(46, 280)
             cv.fill(rx, 46, W, 280, BG)
             cv.text_cached(f, "pcpu", rx, 50, "PC CPU", 16, DIM)
             cv.text_cached(f, "cpuv", rx, 64,
@@ -718,16 +719,15 @@ class UI:
             j = k * w
             buf[i:i + w] = data[j:j + w]
 
-    def draw_pet(self, repaint=False):
-        """repaint=True：目标矩形刚被清空，必须写回像素（优先复用已合成图层）。
-        返回需推送到屏幕的行范围 (y0, y1)，None 表示无需刷新。"""
+    def draw_pet(self):
+        """返回需推送到屏幕的行范围 (y0, y1)，None 表示无需刷新。"""
         cv = self.cv
         x0, y0, x1, y1 = self.pet_rect
         self.pet.x = x0 + (x1 - x0 - self.pet.w) // 2
         self.pet.py = y0 + (y1 - y0 - self.pet.h) // 2
         key = (self.pet.pose, self.pet.seq, self.work_count)
         pose_changed = self._pet_key is None or self._pet_key[0] != key[0]
-        if key == self._pet_key and not repaint:
+        if key == self._pet_key:
             return None
         layer = self._pet_cache.get(key)
         if layer is not None:
@@ -760,8 +760,6 @@ class UI:
             if len(self._pet_cache) > 12:      # 12 × 92KB ≈ 1.1MB，覆盖 6 帧 × 2 种任务数
                 self._pet_cache.popitem(last=False)
         self._pet_key = key
-        if repaint:
-            return None      # 整屏刷新路径会推送全部行
         # 光晕只在姿态变化时重画；同一姿态内换帧只需推宠物贴图所在行（150 行 ≈ 144KB）
         if pose_changed:
             return y0, y1
